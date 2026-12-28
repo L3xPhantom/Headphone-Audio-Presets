@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { TEST_IDS } from '../../src/testIds.ts';
+import { SPECTRUM_FLOOR_DB } from '../../src/ui/graph/geometry.ts';
 import { expect, test } from './fixtures.ts';
 import { band, loadTone, openApp, play } from './helpers.ts';
 
@@ -50,6 +51,11 @@ async function octavesFrom(page: Page, frequency: number): Promise<number> {
   return peak.frequency ? Math.abs(Math.log2(peak.frequency / frequency)) : Infinity;
 }
 
+/** Level of the spectrum peak in dB, read from its drawn height. */
+async function peakLevel(page: Page): Promise<number> {
+  return SPECTRUM_FLOOR_DB * (1 - (await spectrumPeak(page)).height);
+}
+
 test('the spectrum follows the played tone and is blank when nothing plays', async ({ page }) => {
   await expect.poll(() => isBlank(page)).toBe(true);
 
@@ -63,23 +69,26 @@ test('the spectrum follows the played tone and is blank when nothing plays', asy
 });
 
 test('bypass removes the EQ from the signal', async ({ page }) => {
-  await page.getByTestId(TEST_IDS.preampSlider).fill('-24');
+  const reduction = 12;
+  await page.getByTestId(TEST_IDS.preampSlider).fill(String(-reduction));
   await loadTone(page, 1000, 20);
   await play(page);
   await expect.poll(async () => (await spectrumPeak(page)).height).toBeGreaterThan(0.05);
-  const processed = (await spectrumPeak(page)).height;
-  let bypassed = 0;
+  // The analyser smooths the level over about 30 drawn frames, so a reading taken now is too low.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 40; i++) await new Promise(requestAnimationFrame);
+  });
+  const processed = await peakLevel(page);
+  const distanceFrom = async (level: number) => Math.abs((await peakLevel(page)) - level);
 
   const bypass = page.getByTestId(TEST_IDS.bypassButton);
   await bypass.click();
   await expect(bypass).toHaveAttribute('aria-pressed', 'true');
-  await expect
-    .poll(async () => (bypassed = (await spectrumPeak(page)).height))
-    .toBeGreaterThan(processed + 0.1);
+  await expect.poll(() => distanceFrom(processed + reduction)).toBeLessThan(1);
 
   await bypass.click();
   await expect(bypass).toHaveAttribute('aria-pressed', 'false');
-  await expect.poll(async () => (await spectrumPeak(page)).height).toBeLessThan(bypassed - 0.1);
+  await expect.poll(() => distanceFrom(processed)).toBeLessThan(1);
 });
 
 test('the clip indicator stays off for a quiet tone and reacts to a boosted loud one', async ({
